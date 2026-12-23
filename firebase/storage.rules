@@ -1,0 +1,11 @@
+rules_version = '2';
+// Nothing in the apps uses Cloud Storage (the project has no bucket; hospital
+// documents and profile photos were removed). Everything is refused, so that
+// turning Storage on later does not open an unprotected bucket.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

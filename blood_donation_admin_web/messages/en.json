@@ -1,0 +1,45 @@
+{
+  "app": {
+    "name": "Blood Donation Admin"
+  },
+  "login": {
+    "title": "Sign in to the console",
+    "email": "Email",
+    "password": "Password",
+    "submit": "Sign in",
+    "errors": {
+      "deactivated": "This admin account has been deactivated.",
+      "staffUseApp": "Staff accounts sign in to the admin app on a phone, not this console.",
+      "generic": "Could not sign in. Try again.",
+      "invalidCredentials": "Email or password is incorrect.",
+      "invalidEmail": "Enter a valid email address.",
+      "notAnAdmin": "This account is not registered as an admin.",
+      "passwordTooShort": "Password must be at least 6 characters.",
+      "tooManyRequests": "Too many attempts. Wait a few minutes, then try again.",
+      "network": "No connection. Check your network and try again.",
+      "resetFailed": "Could not send the reset link. Try again."
+    },
+    "product": "Blood Bank Console",
+    "subtitle": "Use the admin account your blood bank gave you.",
+    "submitting": "Signing in…",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
+    "capsLock": "Caps Lock is on.",
+    "footer": "Only registered blood bank admins can sign in. Ask a super admin if you need an account. Donors use the mobile app.",
+    "forgotPassword": "Forgot password?",
+    "reset": {
+      "title": "Reset your password",
+      "subtitle": "Enter the email you sign in with. We'll send a link to choose a new password.",
+      "submit": "Send reset link",
+      "submitting": "Sending…",
+      "sentTitle": "Check your email",
+      "sent": "If {email} belongs to an admin account, a reset link is on its way. It can take a few minutes; check your spam folder too.",
+      "back": "Back to sign in",
+      "help": "No longer have that inbox? Ask a super admin to make you a new account with your new email."
+    }
+  },
+  "nav": {
+    "dashboard": "Dashboard",
+    "signOut": "Sign out"
+  }
+}

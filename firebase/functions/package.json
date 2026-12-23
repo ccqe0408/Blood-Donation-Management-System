@@ -1,0 +1,8 @@
+{
+  "name": "blood-donation-scripts",
+  "description": "Admin SDK scripts run by hand (create admin, demo data, backfill). No Cloud Functions here.",
+  "dependencies": {
+    "firebase-admin": "^11.11.0"
+  },
+  "private": true
+}

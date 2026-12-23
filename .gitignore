@@ -1,0 +1,25 @@
+# Firebase Auth exports (contain password hashes) - never commit
+firebase/users.json
+firebase/current_users.json
+
+# Local tool output and build artefacts
+.playwright-mcp/
+blood_donation_admin_web/test-results/
+firebase/functions/lib/
+firebase/functions/node_modules/
+/fig4_*.png
+
+# Firebase client config. firebase_options.dart and google-services.json are
+# committed: GitHub builds the apps from them, and the same values ship inside
+# every web build and APK anyway.
+**/GoogleService-Info.plist
+**/devtools_options.yaml
+firebase/*-debug.log
+
+# Admin SDK private key: never commit
+firebase/functions/serviceAccount.json
+*-firebase-adminsdk-*.json
+
+# Firebase deploy cache
+**/.firebase/
+apk/

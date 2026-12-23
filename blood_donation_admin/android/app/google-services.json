@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "271241775787",
+    "project_id": "blood-donation2-2ecb7",
+    "storage_bucket": "blood-donation2-2ecb7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:271241775787:android:29bc1f3b3f122eba5505ee",
+        "android_client_info": {
+          "package_name": "com.blooddonation.admin.blood_donation_admin"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCM4gKWhVwDEThtrd5QAc40MlYWsJxCI4Y"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

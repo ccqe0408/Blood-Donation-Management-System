@@ -1,0 +1,658 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function adminPath() {
+      return /databases/$(database)/documents/admins/$(request.auth.uid);
+    }
+
+    // A deactivated admin keeps their record (for the audit trail) but loses access.
+    function isAdmin() {
+      return isAuthenticated() && exists(adminPath()) && get(adminPath()).data.get('active', true) == true;
+    }
+
+    function isSuperAdmin() {
+      return isAdmin() && get(adminPath()).data.role == "super_admin";
+    }
+
+    // Blood bank officers and super admins: everything except managing admins.
+    // On-site staff (role "staff") work in the admin app only: they check
+    // donors in, record donations and deferrals, and may change only the
+    // donation records they entered. A record with no role counts as an admin.
+    function isManager() {
+      return isAdmin() && get(adminPath()).data.get("role", "admin") != "staff";
+    }
+
+    function bookingPath(eventId) {
+      return /databases/$(database)/documents/bookings/$(request.auth.uid + '_' + eventId);
+    }
+
+    function isBooked(eventId) {
+      return exists(bookingPath(eventId)) && get(bookingPath(eventId)).data.status == 'booked';
+    }
+
+    function isBookedAfter(eventId) {
+      return getAfter(bookingPath(eventId)).data.status == 'booked';
+    }
+
+    // A donor may move an event's booking count by exactly one, and only in the
+    // same write that books or cancels their own place - so the count cannot be
+    // changed on its own, and a full event cannot be overbooked.
+    function isOwnBookingCountChange(eventId) {
+      let before = resource.data.get('currentBookings', 0);
+      let after = request.resource.data.currentBookings;
+      let capacity = resource.data.get('maxCapacity', null);
+      return isAuthenticated()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentBookings'])
+        && (
+          (after == before + 1 && !isBooked(eventId) && isBookedAfter(eventId)
+            && (capacity == null || after <= capacity))
+          || ((after == before - 1 || (before == 0 && after == 0))
+            && isBooked(eventId) && !isBookedAfter(eventId))
+        );
+    }
+
+    // A field missing and a field set to null count as the same value.
+    function unchanged(field) {
+      return request.resource.data.get(field, null) == resource.data.get(field, null);
+    }
+
+    // The id of the register entry that ties an IC or passport to one account.
+    function identityId(user) {
+      return user.get('idType', 'ic') == 'passport'
+        ? 'passport_' + user.get('passportCountry', '') + '_' + user.icPassport.upper()
+        : 'ic_' + user.icPassport;
+    }
+
+    function identityPath(id) {
+      return /databases/$(database)/documents/identities/$(id);
+    }
+
+    // A change to important data carries logId, the activity-log entry written
+    // in the same request: by this admin, about this document, stamped now. A
+    // change without its entry is refused, from the console or straight at the
+    // database, so nothing is changed without a trace.
+    function loggedChange(id) {
+      let logId = request.resource.data.get('logId', '');
+      let entry = /databases/$(database)/documents/auditLog/$(logId);
+      return logId is string && logId != ''
+        && existsAfter(entry)
+        && getAfter(entry).data.targetId == id
+        && getAfter(entry).data.actorId == request.auth.uid
+        && getAfter(entry).data.at == request.time;
+    }
+
+    function userPath(userId) {
+      return /databases/$(database)/documents/users/$(userId);
+    }
+
+    function donorLimitPath(id) {
+      return /databases/$(database)/documents/donorLimits/$(id);
+    }
+
+    function bloodNumberPath(bloodNo) {
+      return /databases/$(database)/documents/bloodNumbers/$(bloodNo);
+    }
+
+    // A blood number must not be one another account has registered. The app
+    // registers it in the same write; versions from before the register leave
+    // it out and add it at a later sign-in.
+    function bloodNoFree(bloodNo, userId) {
+      return !existsAfter(bloodNumberPath(bloodNo))
+        || getAfter(bloodNumberPath(bloodNo)).data.userId == userId;
+    }
+
+    // The blood bank has not switched this donor off: neither this account nor,
+    // under the same IC or passport, one they have since deleted.
+    function mayTakePart() {
+      let user = get(userPath(request.auth.uid)).data;
+      let limit = donorLimitPath(identityId(user));
+      return user.get('accountStatus', 'active') != 'deactivated'
+        && (!exists(limit) || get(limit).data.get('deactivated', false) != true);
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      // An account is created together with its IC/passport register entry, so
+      // one IC or passport can only ever hold one account.
+      // Only the blood bank confirms a blood type, so a new account cannot
+      // arrive with it already confirmed. The blood number staff look donors
+      // up by must be one the app makes (BD- and 6 hex digits).
+      allow create: if isOwner(userId)
+        && getAfter(identityPath(identityId(request.resource.data))).data.userId == userId
+        && (!('bloodNo' in request.resource.data)
+          || (request.resource.data.bloodNo.matches('BD-[0-9A-F]{6}') && bloodNoFree(request.resource.data.bloodNo, userId)))
+        && !('bloodTypeConfirmed' in request.resource.data)
+        && !('bloodTypeConfirmedBy' in request.resource.data)
+        && !('bloodTypeConfirmedAt' in request.resource.data)
+        && !('selfReportedBloodType' in request.resource.data)
+        && !('accountStatus' in request.resource.data);
+      // The IC/passport and blood number cannot be changed after registering:
+      // a donor taking another donor's blood number would be found, and have
+      // donations recorded, in their place. Once the blood bank's lab has
+      // confirmed the blood type, only an admin can change it. The donor cannot
+      // undo the blood bank deactivating their account either.
+      allow update: if (isOwner(userId)
+          && unchanged('idType') && unchanged('icPassport') && unchanged('passportCountry')
+          && unchanged('bloodNo')
+          && unchanged('bloodTypeConfirmed') && unchanged('bloodTypeConfirmedBy') && unchanged('bloodTypeConfirmedAt')
+          && unchanged('selfReportedBloodType')
+          && unchanged('accountStatus') && unchanged('deactivatedAt') && unchanged('deactivatedBy') && unchanged('deactivationReason')
+          && unchanged('logId')
+          && (resource.data.get('bloodTypeConfirmed', false) != true || unchanged('bloodType')))
+        // Lab blood type: entered, corrected or withdrawn, by officers in the
+        // web console only. selfReportedBloodType keeps what the donor
+        // entered, so a confirmation made in error can be undone.
+        || (isManager()
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['bloodType', 'bloodTypeConfirmed', 'bloodTypeConfirmedBy', 'bloodTypeConfirmedAt', 'selfReportedBloodType'])
+          && request.resource.data.bloodTypeConfirmedBy == request.auth.uid)
+        // Deactivating (duplicate account, donor's request, can never donate)
+        // or reactivating an account: officers only, with who did it and why,
+        // in the activity log.
+        || (isManager()
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['accountStatus', 'deactivatedAt', 'deactivatedBy', 'deactivationReason', 'logId'])
+          && loggedChange(userId)
+          && request.resource.data.accountStatus in ['active', 'deactivated']
+          && request.resource.data.deactivatedBy == request.auth.uid
+          && (request.resource.data.accountStatus == 'active'
+              || (request.resource.data.deactivationReason is string && request.resource.data.deactivationReason.size() > 0)));
+      allow delete: if isOwner(userId);
+    }
+
+    // One entry per IC or passport number, naming the account that holds it.
+    match /identities/{id} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['userId', 'createdAt'])
+        && id == identityId(getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data);
+      allow update: if false;
+      // Released when the account is deleted, so the person can register again.
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    // One entry per blood number, naming the account that holds it. Kept when
+    // the account is deleted: records and paper forms still carry the number.
+    match /bloodNumbers/{bloodNo} {
+      allow read: if isAdmin() || (isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid));
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['userId', 'createdAt'])
+        && bloodNo == getAfter(userPath(request.auth.uid)).data.bloodNo;
+      allow update, delete: if false;
+    }
+
+    // What keeps a person from giving blood, by IC or passport (id as in
+    // identities), so deleting the account and registering again does not
+    // clear it. Holds no name. Staff keep it up to date with each donation
+    // and deferral; only officers switch a person off or on again.
+    match /donorLimits/{id} {
+      allow read: if isAdmin()
+        || (isAuthenticated() && id == identityId(get(userPath(request.auth.uid)).data));
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['earliestDate', 'permanent', 'deactivated', 'updatedAt', 'updatedBy'])
+        && (request.resource.data.earliestDate == null || request.resource.data.earliestDate is timestamp)
+        && request.resource.data.permanent is bool
+        && request.resource.data.deactivated is bool
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && (isManager()
+          || request.resource.data.deactivated == (resource != null && resource.data.get('deactivated', false)));
+      allow delete: if false;
+    }
+
+    match /users/{userId}/notifications/{notificationId} {
+      allow read: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow create: if isAdmin();
+      // The donor clears their own when they delete their account.
+      allow delete: if isOwner(userId);
+    }
+
+    // Voiding an event made by mistake: stored as cancelled (so the apps hide
+    // it) and with a reason. A voided event stays as it is; only a super admin
+    // can bring it back.
+    function voidChangeOk() {
+      let was = resource.data.get('voided', false) == true;
+      let now = request.resource.data.get('voided', false) == true;
+      return (!was && !now)
+        || (!was && now && request.resource.data.status == 'cancelled'
+            && request.resource.data.get('voidReason', '').size() > 0)
+        || (was && !now && isSuperAdmin());
+    }
+
+    // Events are created and changed by officers, each change with its log
+    // entry. An event is cancelled or voided, never deleted.
+    match /events/{eventId} {
+      allow read: if isAuthenticated();
+      allow create: if isManager() && loggedChange(eventId) && request.resource.data.get('voided', false) == false;
+      allow update: if (isManager() && loggedChange(eventId) && voidChangeOk()) || isOwnBookingCountChange(eventId);
+      allow delete: if false;
+    }
+
+    function eventPath(eventId) {
+      return /databases/$(database)/documents/events/$(eventId);
+    }
+
+    // The event's booking count goes up, or down, by one in the same write.
+    function countRises(eventId) {
+      return getAfter(eventPath(eventId)).data.get('currentBookings', 0)
+        == get(eventPath(eventId)).data.get('currentBookings', 0) + 1;
+    }
+
+    function countFalls(eventId) {
+      let before = get(eventPath(eventId)).data.get('currentBookings', 0);
+      let after = getAfter(eventPath(eventId)).data.get('currentBookings', 0);
+      return after == before - 1 || (before == 0 && after == 0);
+    }
+
+    // Still taking donors: not cancelled, not voided and not over.
+    function isOpenEvent(eventId) {
+      let event = get(eventPath(eventId)).data;
+      return event.get('status', '') != 'cancelled'
+        && event.get('voided', false) != true
+        && event.endTime > request.time;
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      // Booking takes a place: the event's count must rise with it.
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && bookingId == request.auth.uid + '_' + request.resource.data.eventId
+        && request.resource.data.status == 'booked'
+        && !('attendedAt' in request.resource.data)
+        && countRises(request.resource.data.eventId)
+        && isOpenEvent(request.resource.data.eventId)
+        && mayTakePart();
+      // A donor may only cancel, or book again after cancelling, and never once
+      // attended; attendance is recorded by admins.
+      allow update: if isAdmin()
+        || (isAuthenticated()
+          && resource.data.userId == request.auth.uid
+          && resource.data.get('attendedAt', null) == null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'bookedAt'])
+          && (
+            (resource.data.status == 'booked' && request.resource.data.status == 'cancelled'
+              && countFalls(resource.data.eventId))
+            || (resource.data.status == 'cancelled' && request.resource.data.status == 'booked'
+              && countRises(resource.data.eventId)
+              && isOpenEvent(resource.data.eventId)
+              && mayTakePart())
+          ));
+      allow delete: if false;
+    }
+
+    function recordPath(recordId) {
+      return /databases/$(database)/documents/donationRecords/$(recordId);
+    }
+
+    function bagPath(bagNo) {
+      return /databases/$(database)/documents/bloodBags/$(bagNo);
+    }
+
+    // A bag number on a record is one the bag register holds for that record.
+    function bagRegistered(bagNo, recordId) {
+      return bagNo == null
+        || (bagNo is string && bagNo.matches('[A-Z0-9]{4,30}')
+          && existsAfter(bagPath(bagNo)) && getAfter(bagPath(bagNo)).data.recordId == recordId);
+    }
+
+    // The lab's result for the donor, put on their records in the same write
+    // as on their profile: an officer may do this to records others entered.
+    function isLabResultChange() {
+      let donor = getAfter(userPath(resource.data.userId)).data;
+      return isManager()
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['bloodType', 'countsTowardAppeal', 'appealExclusion', 'updatedBy', 'updatedAt'])
+        && request.resource.data.updatedBy == request.auth.uid
+        && donor.bloodTypeConfirmedBy == request.auth.uid
+        && donor.bloodTypeConfirmedAt == request.time
+        && donor.bloodType == request.resource.data.bloodType;
+    }
+
+    match /donationRecords/{recordId} {
+      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAdmin()
+        && request.resource.data.recordedBy == request.auth.uid
+        && bagRegistered(request.resource.data.get('bagNo', null), recordId);
+      // Changed or cancelled by whoever entered it or a super admin. A
+      // cancelled record is kept as it was cancelled, and a record never moves
+      // to another donor or another recorder.
+      allow update: if resource.data.status != 'cancelled'
+        && unchanged('userId') && unchanged('recordedBy')
+        && ((isAdmin() && (resource.data.recordedBy == request.auth.uid || isSuperAdmin())
+            && (unchanged('bagNo') || bagRegistered(request.resource.data.get('bagNo', null), recordId)))
+          || isLabResultChange());
+      allow delete: if false;
+
+      // Who recorded, edited or cancelled the record, when and why. Entries
+      // are only added: the history cannot be rewritten. An edit or a
+      // cancellation must say why.
+      match /history/{entryId} {
+        // A donor sees the history of their own record (the donor app leaves
+        // out changes to staff notes).
+        allow read: if isAdmin() || (isAuthenticated()
+          && get(/databases/$(database)/documents/donationRecords/$(recordId)).data.userId == request.auth.uid);
+        allow create: if isAdmin() && request.resource.data.by == request.auth.uid
+          && request.resource.data.action in ['created', 'edited', 'cancelled']
+          && (request.resource.data.action == 'created'
+              || (request.resource.data.reason is string && request.resource.data.reason.size() > 0));
+        allow update, delete: if false;
+      }
+    }
+
+    // One entry per blood bag, naming the donation it holds, so a bag is never
+    // used twice. It passes to another record only once the record that had it
+    // was cancelled or given another number.
+    match /bloodBags/{bagNo} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['recordId', 'userId', 'createdAt', 'createdBy'])
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && getAfter(recordPath(request.resource.data.recordId)).data.get('bagNo', null) == bagNo
+        && getAfter(recordPath(request.resource.data.recordId)).data.userId == request.resource.data.userId
+        && (resource == null
+          || getAfter(recordPath(resource.data.recordId)).data.status == 'cancelled'
+          || getAfter(recordPath(resource.data.recordId)).data.get('bagNo', null) != bagNo);
+      allow delete: if false;
+    }
+
+    // The report's log gains exactly one line; earlier lines stay as they were.
+    function reportLogGrows() {
+      let before = resource.data.log;
+      let after = request.resource.data.log;
+      return after.size() == before.size() + 1 && after[0:before.size()] == before;
+    }
+
+    // What a donor sends: a short message, a reply date about 3 working days
+    // ahead, and nothing the blood bank fills in.
+    function reportAsSent() {
+      let data = request.resource.data;
+      return data.status == 'submitted'
+        && data.message is string && data.message.size() > 0 && data.message.size() <= 500
+        && data.submittedAt == request.time
+        && data.dueAt is timestamp
+        && data.dueAt > request.time + duration.value(2, 'd')
+        && data.dueAt < request.time + duration.value(7, 'd')
+        && data.log[data.log.size() - 1].kind == 'submitted'
+        && data.log[data.log.size() - 1].text == data.message;
+    }
+
+    function filled(data, field) {
+      return data.get(field, '') is string && data.get(field, '').size() > 0;
+    }
+
+    // Started, given a new reply date (always with a reason), or answered.
+    function reportStepOk() {
+      let was = resource.data.status;
+      let data = request.resource.data;
+      let last = data.log[data.log.size() - 1];
+      return was != 'resolved' && last.kind == data.status
+        && data.handledBy == request.auth.uid
+        && ((data.status == 'processing' && was == 'submitted' && data.dueAt == resource.data.dueAt)
+          || (data.status == 'more_time' && filled(data, 'delayReason')
+              && data.dueAt is timestamp && data.dueAt > request.time)
+          || (data.status == 'resolved' && data.get('outcome', '') in ['corrected', 'confirmed']
+              && filled(data, 'reply') && data.resolvedAt == request.time));
+    }
+
+    // A donor saying something is wrong with one of their donation records
+    // (id = the record's id, so one open report per record). Officers answer
+    // it in the console, each step with its activity-log entry. It never
+    // closes by itself; once answered, the donor may report again.
+    match /donationReports/{recordId} {
+      allow read: if isAdmin() || (isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid));
+      allow create: if isAuthenticated()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.recordId == recordId
+        && get(/databases/$(database)/documents/donationRecords/$(recordId)).data.userId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['recordId', 'userId', 'message', 'status', 'submittedAt', 'dueAt', 'log'])
+        && request.resource.data.log.size() == 1
+        && reportAsSent();
+      allow update: if (isAuthenticated() && resource.data.userId == request.auth.uid
+          && resource.data.status == 'resolved'
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['message', 'status', 'submittedAt', 'dueAt', 'log', 'delayReason', 'outcome', 'reply', 'resolvedAt'])
+          && !request.resource.data.keys().hasAny(['delayReason', 'outcome', 'reply', 'resolvedAt'])
+          && reportLogGrows() && reportAsSent())
+        || (isManager() && loggedChange(recordId)
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'dueAt', 'delayReason', 'outcome', 'reply', 'resolvedAt', 'handledBy', 'handledAt', 'log', 'logId'])
+          && reportLogGrows() && reportStepOk())
+        // Handed to another admin.
+        || (isManager() && loggedChange(recordId) && resource.data.status != 'resolved'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignedTo', 'logId'])
+          && request.resource.data.assignedTo is string);
+      allow delete: if false;
+    }
+
+    function appealPath(appealId) {
+      return /databases/$(database)/documents/emergencyAppeals/$(appealId);
+    }
+
+    // An appeal still asking for donors: not closed, not past its deadline and
+    // not yet given all the units it asked for.
+    function isOpenAppeal(appealId) {
+      let appeal = get(appealPath(appealId)).data;
+      return appeal.status == "active"
+        && appeal.expiredAt > request.time
+        && appeal.get("unitsCollected", 0) < appeal.unitsNeeded;
+    }
+
+    // A blood bank appeal for a blood type it is short of. Only admins (blood
+    // bank staff) raise and close appeals; every signed-in donor can see them.
+    // A donor may change only the appeal's pledge count, by one, together with
+    // adding or withdrawing their own pledge.
+    // Staff on site may only move the units collected, with the donation they
+    // record or cancel for the appeal.
+    match /emergencyAppeals/{appealId} {
+      allow read: if isAuthenticated();
+      allow create: if isManager() && loggedChange(appealId);
+      allow update: if (isManager() && loggedChange(appealId)) || isOwnPledgeCountChange(appealId)
+        || (isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unitsCollected']));
+      allow delete: if false;
+    }
+
+    function pledgePath(appealId) {
+      return /databases/$(database)/documents/emergencyAppeals/$(appealId)/pledges/$(request.auth.uid);
+    }
+
+    function pledgeCountRises(appealId) {
+      return getAfter(appealPath(appealId)).data.get('pledgeCount', 0)
+        == get(appealPath(appealId)).data.get('pledgeCount', 0) + 1;
+    }
+
+    // A pledge from before the count existed leaves it at 0.
+    function pledgeCountFalls(appealId) {
+      let before = get(appealPath(appealId)).data.get('pledgeCount', 0);
+      let after = getAfter(appealPath(appealId)).data.get('pledgeCount', 0);
+      return after == before - 1 || (before == 0 && after == 0);
+    }
+
+    function isOwnPledgeCountChange(appealId) {
+      return isAuthenticated()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pledgeCount'])
+        && ((!exists(pledgePath(appealId)) && existsAfter(pledgePath(appealId)) && pledgeCountRises(appealId))
+          || (exists(pledgePath(appealId)) && !existsAfter(pledgePath(appealId)) && pledgeCountFalls(appealId)));
+    }
+
+    // A donor promising to donate for an appeal on a planned day, no later than
+    // its deadline. Only the donor and admins see it; a donor may add, withdraw
+    // or move to another day only their own, and the appeal's count moves with
+    // adding and withdrawing.
+    function plannedDayOk(appealId) {
+      return request.resource.data.plannedDate is timestamp
+        && request.resource.data.plannedDate > request.time - duration.value(1, 'd')
+        && request.resource.data.plannedDate <= get(appealPath(appealId)).data.expiredAt;
+    }
+
+    match /emergencyAppeals/{appealId}/pledges/{userId} {
+      allow read: if isAdmin() || isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.userId == userId
+        && plannedDayOk(appealId)
+        && isOpenAppeal(appealId)
+        && pledgeCountRises(appealId)
+        && mayTakePart();
+      allow delete: if isOwner(userId) && pledgeCountFalls(appealId);
+      allow update: if isOwner(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['plannedDate'])
+        && plannedDayOk(appealId)
+        && isOpenAppeal(appealId)
+        && mayTakePart();
+    }
+
+    // A donor turned away on site (low haemoglobin, blood pressure, ...) until a
+    // date, or for good when deferredUntil is null. Recorded by admins; the
+    // donor sees their own, so the donor app can say when they may give again.
+    // A deferral entered by mistake is cancelled, never deleted, and only by
+    // whoever recorded it or a super admin.
+    match /deferrals/{deferralId} {
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin()
+        && request.resource.data.recordedBy == request.auth.uid
+        && request.resource.data.status == 'active'
+        && (request.resource.data.deferredUntil == null || request.resource.data.deferredUntil is timestamp);
+      allow update: if isAdmin()
+        && (resource.data.recordedBy == request.auth.uid || isSuperAdmin())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledBy', 'cancelledAt'])
+        && request.resource.data.status == 'cancelled';
+      allow delete: if false;
+    }
+
+    // A donor arriving at an event, booked or walk-in; one per donor per event
+    // (id eventId_userId). Only admins on site check donors in, or undo a
+    // check-in made by mistake.
+    match /checkIns/{checkInId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && checkInId == request.resource.data.eventId + '_' + request.resource.data.userId
+        && request.resource.data.checkedInBy == request.auth.uid;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // Whoever looks after the appeal or event a notice is about (its owner,
+    // or its creator for older ones).
+    function ownsNoticeSubject(n) {
+      let subject = get(n.type.matches('emergency.*') ? appealPath(n.relatedId) : eventPath(n.relatedId)).data;
+      return subject.get('ownerId', subject.get('createdBy', '')) == request.auth.uid;
+    }
+
+    match /notifications/{notificationId} {
+      // Readable by the donors it was delivered to, not by every donor.
+      allow read: if isAdmin()
+        || (isAuthenticated()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid)/notifications/$(notificationId)));
+      allow create: if isAdmin();
+      // A notice sent by mistake is withdrawn (never deleted): once, with a
+      // reason, by the appeal's or event's owner or a super admin, in the
+      // activity log. The donor app greys it out and shows the correction.
+      allow update: if isManager()
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['withdrawn', 'withdrawnAt', 'withdrawnBy', 'withdrawReason', 'correctionId', 'logId'])
+        && resource.data.get('withdrawn', false) != true
+        && request.resource.data.withdrawn == true
+        && request.resource.data.withdrawnBy == request.auth.uid
+        && request.resource.data.get('withdrawReason', '').size() > 0
+        && loggedChange(resource.data.relatedId)
+        && (isSuperAdmin() || ownsNoticeSubject(resource.data));
+      allow delete: if false;
+    }
+
+    // Who each notice went to and who sent it, so it can be withdrawn for
+    // exactly those donors. Admins only: donors never see the list.
+    match /notificationRecipients/{notificationId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && request.resource.data.sentBy == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // What admins did, for checking and putting right: who, when, what, the
+    // values before and after, and why. Entries are only ever added - nobody,
+    // a super admin included, can change or remove one.
+    match /auditLog/{entryId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.actorId == request.auth.uid
+        && request.resource.data.at == request.time
+        && request.resource.data.action is string;
+      allow update, delete: if false;
+    }
+
+    function ownAccountChanges(changed) {
+      let data = request.resource.data;
+      return changed.hasOnly(["fullName", "email", "emailUpdatedAt", "lastLoginAt"])
+        && (!changed.hasAny(["fullName"])
+          || (data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 100))
+        && (!changed.hasAny(["email", "emailUpdatedAt"])
+          || (data.email == request.auth.token.email && data.emailUpdatedAt == request.time))
+        && (!changed.hasAny(["lastLoginAt"]) || data.lastLoginAt == request.time);
+    }
+
+    // When a super admin has limited admin emails to the organisation's domain
+    // (settings/console.adminEmailDomain, e.g. "pdn.gov.my"), only those can be added.
+    function adminEmailAllowed(email) {
+      let settings = /databases/$(database)/documents/settings/console;
+      let domain = exists(settings) ? get(settings).data.get("adminEmailDomain", "") : "";
+      return domain == ""
+        || (email is string && email.lower().split("@").size() == 2 && email.lower().split("@")[1] == domain.lower());
+    }
+
+    match /settings/console {
+      allow read: if isAdmin();
+      allow create, update: if isSuperAdmin()
+        && request.resource.data.keys().hasOnly(["adminEmailDomain", "updatedBy", "updatedAt", "logId"])
+        && request.resource.data.adminEmailDomain is string
+        && request.resource.data.updatedBy == request.auth.uid
+        && loggedChange("console");
+      allow delete: if false;
+    }
+
+    // How donors reach the blood bank, shown in the donor app's Help page and
+    // in its privacy notice, which is read before signing in.
+    match /settings/contact {
+      allow read: if true;
+      allow create, update: if isSuperAdmin()
+        && request.resource.data.keys().hasOnly(["phone", "email", "hoursEn", "hoursMs", "logId"])
+        && request.resource.data.phone is string && request.resource.data.phone.size() <= 30
+        && request.resource.data.email is string && request.resource.data.email.size() <= 100
+        && request.resource.data.hoursEn is string && request.resource.data.hoursEn.size() <= 200
+        && request.resource.data.hoursMs is string && request.resource.data.hoursMs.size() <= 200
+        && loggedChange("contact");
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      // A switched-off admin can still read their own entry, so the app can
+      // tell them the account is off.
+      allow read: if isAdmin() || (isAuthenticated() && request.auth.uid == adminId);
+      allow create: if isSuperAdmin() && adminEmailAllowed(request.resource.data.get("email", null)) && loggedChange(adminId);
+      // A super admin can never take away their own role or switch their own
+      // account off, so someone else always has to, and that person is still
+      // an active super admin: there is always at least one.
+      allow update: if isSuperAdmin() && loggedChange(adminId)
+        && (adminId != request.auth.uid
+          || !request.resource.data.diff(resource.data).affectedKeys().hasAny(["role", "active"]));
+      // Admin accounts are switched off, never deleted, so their history stays.
+      allow delete: if false;
+      // Any admin may change their own name, bring their email in line with
+      // the address they now sign in with (after confirming it by email), and
+      // record when they signed in. Role and active stay a super admin's to change.
+      allow update: if isAdmin() && request.auth.uid == adminId
+        && ownAccountChanges(request.resource.data.diff(resource.data).affectedKeys());
+    }
+  }
+}

@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Design C+ (DESIGN.md at the project root), web console variant: the
+       apps' colours and type in a standard web console layout (top bar,
+       grouped sidebar, 8-12 px corners, data in cards and tables). Ink for
+       every main action, crimson only for urgent blood. */
+    --background: 60 11% 97%;        /* ground #F7F7F5 */
+    --foreground: 240 6% 7%;         /* ink #111113 */
+    --card: 0 0% 100%;
+    --card-foreground: 240 6% 7%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 240 6% 7%;
+    --primary: 240 6% 7%;            /* ink: main actions */
+    --primary-dark: 240 6% 7%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 60 6% 94%;          /* sunken #F1F1EF */
+    --secondary-foreground: 240 6% 7%;
+    --muted: 60 6% 94%;
+    --muted-foreground: 240 4% 44%;  /* #6B6B73 */
+    --accent: 60 6% 94%;
+    --accent-foreground: 240 6% 7%;
+    --destructive: 348 79% 44%;      /* crimson #C8173A */
+    --destructive-foreground: 0 0% 100%;
+    --crimson: 348 79% 44%;
+    --crimson-soft: 351 50% 97%;     /* #FBF3F4 */
+    --night: 240 6% 7%;
+    --night-muted: 240 4% 65%;       /* #A1A1A8 */
+    --night-rose: 350 100% 71%;      /* #FF6B85 */
+    --ok: 152 69% 28%;               /* #16794A */
+    --wait: 33 100% 32%;             /* #A35A00 */
+    --info: 225 64% 50%;             /* #2F5BD3 */
+    --border: 60 3% 90%;             /* hairline on ground */
+    --input: 60 2% 84%;
+    --ring: 240 6% 7%;
+    --radius: 0.5rem;
+    --shadow-card: 0 1px 1px rgba(17, 17, 19, 0.03), 0 4px 16px rgba(17, 17, 19, 0.04);
+    --shadow-float: 0 1px 2px rgba(17, 17, 19, 0.04), 0 24px 60px rgba(17, 17, 19, 0.1);
+  }
+}
+
+@layer base {
+  * { @apply border-border; }
+  html { -webkit-font-smoothing: antialiased; }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "rlig" 1, "calt" 1;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.005em;
+  }
+  h1, h2, h3 { letter-spacing: -0.02em; text-wrap: balance; }
+  ::selection { background: hsl(var(--foreground)); color: #fff; }
+  :focus-visible { outline-color: hsl(var(--ring)); }
+}
+
+@layer components {
+  /* Large figures are set light: the main sign of the premium finish. */
+  .figure { font-weight: 300; letter-spacing: -0.045em; line-height: 1; }
+  .hairline { box-shadow: 0 1px 2px rgba(17, 17, 19, 0.04), inset 0 0 0 1px rgba(17, 17, 19, 0.08); }
+}
